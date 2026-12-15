@@ -10,18 +10,18 @@
  *      - 有猜 → 猜錯就點一下換掉
  *      點了就改好，下次同一個項目會直接記對
  *
- * 安裝（約 2 分鐘）：
- *   1. 打開 script.google.com 的「個人記帳本」專案
- *   2. 左邊「檔案」旁的 ＋ →「指令碼」，取名「聰明分類」，把這整份貼進去，存檔
- *   3. 回到「程式碼.gs」做兩個小改動，存檔：
- *      a. 找到 function lineGuessCat_(text, cats){ ... } 整段刪掉（新版在「聰明分類」裡）
- *      b. 在 doPost 裡找到這行：
- *           if (body && body.events) return handleLine_(body);
- *         把 handleLine_ 改成 handleLineV2_
- *   4. 上方函式下拉選 fixBotCategories1215 →「執行」（改掉以前分錯的舊帳，跑一次就好）
- *   5. ⚠️ 一定要重新部署，不然 LINE 還是跑舊版：
- *      右上「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→「部署」
+ * 安裝（約 1 分鐘，舊的「程式碼.gs」完全不用動）：
+ *   1. 打開「個人記帳本」Apps Script：
+ *      https://script.google.com/d/1N_1BjX1tofdy6nDzrRc-iY06p42i538_2l6opuud8IxMYOKm0mQ3PGL3/edit
+ *   2. 左邊「檔案」旁的 ＋ →「指令碼」→ 取名「聰明分類」
+ *      → 把裡面預設的內容全部刪掉，貼上這整份 → 按儲存（Ctrl+S / ⌘S）
+ *      （這個檔案要排在「程式碼.gs」下面，新增的檔案預設就在下面）
+ *   3. 右上「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→「部署」
  *      （網址不會變，App 跟 LINE webhook 都不用改）
+ *   完成。傳一則訊息給 bot，第一次會自動把以前分錯的 33 筆舊帳改好。
+ *
+ * 原理：這個檔案裡的 handleLine_、lineGuessCat_ 跟舊的同名，
+ *       Apps Script 會用排在後面的檔案，所以會直接取代舊版。
  ********************************************/
 
 /* ---------- 分類：先查帳，再查關鍵字 ---------- */
@@ -87,8 +87,9 @@ function lineHistory_(text, cats){
 }
 
 /* ---------- LINE：記帳後跳類別按鈕，點了就改 ---------- */
-// 取代原本的 handleLine_（doPost 改呼叫這個）；多處理「點按鈕」事件
-function handleLineV2_(body){
+// 取代原本的 handleLine_（同名，排在後面的檔案優先）；多處理「點按鈕」事件
+function handleLine_(body){
+  lineAutoFix_();
   var events = body.events || [];
   for (var i = 0; i < events.length; i++){
     var ev = events[i];
@@ -204,7 +205,16 @@ function lineReplyQR_(replyToken, text, quick){
 }
 
 /* ---------- 一次性修正：以前分錯的 33 筆 ---------- */
-// 上方函式下拉選 fixBotCategories1215 → 按「執行」，跑一次就好（多跑也沒關係）。
+// 會在 bot 第一次收到訊息時自動跑一次（記在指令碼屬性 fix1215，之後就不再跑）。
+// 想手動跑也可以：上方函式下拉選 fixBotCategories1215 →「執行」，多跑也沒關係。
+function lineAutoFix_(){
+  try {
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty('fix1215')) return;
+    var n = fixBotCategories1215();
+    props.setProperty('fix1215', 'done ' + n + ' @ ' + new Date().toISOString());
+  } catch (e) {}
+}
 // 只改「現在還是舊的錯類別」的那筆；你後來手動改過的不會被蓋掉。
 function fixBotCategories1215(){
   var FIX = [ // [id, 原本錯的, 改成]
