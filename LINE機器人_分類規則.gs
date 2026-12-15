@@ -2,7 +2,8 @@
  * bot 的程式在 Google Drive 的 Apps Script 專案「個人記帳本」裡（不在這個 repo）。
  *
  * 這份做了什麼：
- *   1. 先查你的帳：記過的項目照你最後一次的類別
+ *   1. 先查你的帳：記過的項目照你最後一次的類別；
+ *      沒有一模一樣的，就找名字互相包含的（「漁先生 晚餐」↔「漁先生」）
  *   2. 沒記過才用關鍵字猜，餐飲放最後；猜不到歸「其他」，不再亂丟餐飲
  *   3. 每筆記完，LINE 下方跳出類別按鈕：
  *      - 猜不到（其他）→ 直接問你是哪類
@@ -24,16 +25,19 @@
  ********************************************/
 
 /* ---------- 分類：先查帳，再查關鍵字 ---------- */
+var LINE_GUESS_NOTE_ = '';   // 模糊比對時告訴你參考了哪一筆
+
 function lineGuessCat_(text, cats){
-  // 0) 你以前記過一模一樣的項目 → 照你最後一次的類別（App 裡改過也算，會越用越準）
-  var hist = lineHistoryCat_(text, cats);
-  if (hist) return hist;
+  LINE_GUESS_NOTE_ = '';
+  var hist = lineHistory_(text, cats);
+  // 0) 你以前記過一模一樣的項目 → 照你最後一次的類別（App 或按鈕改過也算）
+  if (hist.exact) return hist.exact;
   text = ('' + text).toLowerCase();
   // 1) 直接打類別名稱（「250 交通」「醫療貼布」）→ 就用那個類別
   for (var k = 0; k < cats.length; k++){
     if (cats[k] !== '其他' && text.indexOf(('' + cats[k]).toLowerCase()) >= 0) return cats[k];
   }
-  // 2) 關鍵字：越具體越前面，「餐飲」是大網子放最後
+  // 2) 關鍵字：越具體越前面
   var map = [
     ['餐飲','(咖啡|星巴克|星冰樂|路易莎|cama|85度c).{0,3}(儲值|加值)'],
     ['醫療','看醫|看病|看診|醫生|醫院|診所|掛號|回診|拿藥|藥局|中藥|牙醫|牙科|眼科|皮膚科|中醫|復健|健保|疫苗|處方|貼布|醫材|體檢|健檢|ok繃|整脊|脊椎|維生素|過敏|醫療用品|護具|繃帶|口罩|枇杷膏|保健|維他命'],
@@ -44,29 +48,42 @@ function lineGuessCat_(text, cats){
     ['交通','捷運|高鐵|台鐵|火車|計程|小黃|taxi|uber(?!\\s?eats)|停車|加油|中油|油錢|客運|公車|ubike|youbike|悠遊|一卡通|儲值|加值|機票|車票|航空|租車|過路|etag|車費|車資'],
     ['娛樂','電影|影城|ktv|唱歌|遊戲|steam|switch|netflix|spotify|disney|訂閱|展覽|演唱會|門票|遊樂'],
     ['生活','全聯|家樂福|超市|costco|好市多|大潤發|日用|生活用品|居家|水費|電費|電話費|話費|網路費|手機費|瓦斯|房租|管理費|繳費|帳單|保險|保費|洗衣|寵物|水電|勞保|稅|遠傳|中華電信|台灣大哥大|電信|護照|證件|憑證|戶政|貢品|拜拜|租借充電|充電租借'],
-    ['購物','購物|百貨|蝦皮|shopee|momo|pchome|博客來|amazon|淘寶|網購|服飾|衣服|外套|洋裝|褲|裙|鞋|包包|飾品|uniqlo|zara|lativ|gozo|3c|電器|家電|藥妝|屈臣|康是美|寶雅|美妝|化妝|眼線|眉筆|隔離霜|口紅|唇膏|粉底|眼藥水|藥膏|感冒藥|成藥|保溫瓶|水壺|sabon|充電線|傳輸線|線材|耳機|手機殼|文具'],
-    ['餐飲','餐|食|飯|麵|咖啡|茶|飲|早餐|午餐|晚餐|早午餐|宵夜|下午茶|拉麵|壽司|火鍋|燒肉|牛排|便當|小吃|甜點|蛋糕|麵包|吐司|冰|手搖|珍奶|奶茶|7-?11|全家|便利|超商|麥當勞|肯德基|摩斯|星巴克|路易莎|cafe|starbucks|foodpanda|ubereats|外送|雙月|黑毛屋|挽肉|漁先生|優橋|餐敘|女子會|果汁|豆漿|優格|豆腐|地瓜|餅乾|零食|水果|柿|蘋果|香蕉|芭樂|草莓|葡萄']
+    ['購物','購物|百貨|蝦皮|shopee|momo|pchome|博客來|amazon|淘寶|網購|服飾|衣服|外套|洋裝|褲|裙|鞋|包包|飾品|uniqlo|zara|lativ|gozo|3c|電器|家電|藥妝|屈臣|康是美|寶雅|美妝|化妝|眼線|眉筆|隔離霜|口紅|唇膏|粉底|眼藥水|藥膏|感冒藥|成藥|保溫瓶|水壺|sabon|充電線|傳輸線|線材|耳機|手機殼|文具']
   ];
+  // 餐飲大網子（食、飲、茶、冰這種單字）放到模糊比對之後
+  var broad = ['餐飲','餐|食|飯|麵|咖啡|茶|飲|早餐|午餐|晚餐|早午餐|宵夜|下午茶|拉麵|壽司|火鍋|燒肉|牛排|便當|小吃|甜點|蛋糕|麵包|吐司|冰|手搖|珍奶|奶茶|7-?11|全家|便利|超商|麥當勞|肯德基|摩斯|星巴克|路易莎|cafe|starbucks|foodpanda|ubereats|外送|雙月|黑毛屋|挽肉|漁先生|優橋|餐敘|女子會|果汁|豆漿|優格|豆腐|地瓜|餅乾|零食|水果|柿|蘋果|香蕉|芭樂|草莓|葡萄'];
   for (var i = 0; i < map.length; i++){
     if (new RegExp(map[i][1], 'i').test(text) && cats.indexOf(map[i][0]) >= 0) return map[i][0];
   }
-  // 3) 沒中但有「買」（買線、買東西）→ 購物；「買午餐」前面已被餐飲抓走
+  // 3) 模糊比對：名字互相包含的舊紀錄（「漁先生 晚餐」↔「漁先生」）
+  if (hist.fuzzy){ LINE_GUESS_NOTE_ = '參考你記過的「' + hist.fuzzyItem + '」'; return hist.fuzzy; }
+  if (new RegExp(broad[1], 'i').test(text) && cats.indexOf(broad[0]) >= 0) return broad[0];
+  // 4) 沒中但有「買」（買線、買東西）→ 購物；「買午餐」前面已被餐飲抓走
   if (/買/.test(text) && cats.indexOf('購物') >= 0) return '購物';
-  // 4) 都沒中 → 「其他」，不再亂丟餐飲
+  // 5) 都沒中 → 「其他」，不再亂丟餐飲
   return cats.indexOf('其他') >= 0 ? '其他' : cats[cats.length - 1];
 }
-// 從帳本找同名項目（忽略大小寫、空白），用最後一筆的類別
-function lineHistoryCat_(text, cats){
+// 查帳本：exact＝一模一樣的項目（最後一筆）；fuzzy＝名字互相包含的（重疊最長、最近的）
+// 比對時忽略大小寫、空白和標點；至少 2 個字才做模糊比對；「其他」不拿來模糊參考
+function lineNorm_(s){ return ('' + s).toLowerCase().replace(/[\s（）()「」【】,，.。、!！?？~～\-_/]+/g, ''); }
+function lineHistory_(text, cats){
+  var res = { exact: null, fuzzy: null, fuzzyItem: '' };
   try {
-    var norm = function (s) { return ('' + s).toLowerCase().replace(/\s+/g, ''); };
-    var key = norm(text); if (!key) return null;
+    var key = lineNorm_(text); if (!key) return res;
     var vals = ensure_().e.getDataRange().getValues(), head = vals[0];
-    var ic = head.indexOf('item'), cc = head.indexOf('category'), found = null;
+    var ic = head.indexOf('item'), cc = head.indexOf('category'), best = 0;
     for (var i = 1; i < vals.length; i++){
-      if (norm(vals[i][ic]) === key && cats.indexOf(vals[i][cc]) >= 0) found = vals[i][cc];
+      var it = lineNorm_(vals[i][ic]), c = vals[i][cc];
+      if (!it || cats.indexOf(c) < 0) continue;
+      if (it === key){ res.exact = c; continue; }
+      if (c === '其他') continue;
+      var len = 0;
+      if (it.length >= 2 && key.indexOf(it) >= 0) len = it.length;          // 你打的包含舊項目
+      else if (key.length >= 2 && it.indexOf(key) >= 0) len = key.length;   // 舊項目包含你打的
+      if (len && len >= best){ best = len; res.fuzzy = c; res.fuzzyItem = vals[i][ic]; }
     }
-    return found;
-  } catch (e) { return null; }
+  } catch (e) {}
+  return res;
 }
 
 /* ---------- LINE：記帳後跳類別按鈕，點了就改 ---------- */
@@ -99,6 +116,7 @@ function handleLineV2_(body){
 function lineRecordV2_(text){
   var cfg = getConfig_();
   var now = new Date();
+  LINE_GUESS_NOTE_ = '';
   var p = lineParse_(text, cfg, now);
   if (!p) return { text: '看不懂耶，試試「項目 金額」，例如：7-11 早餐 700' };
   if (p.error) return { text: '找不到金額。把價格放最後，例如：7-11 早餐 700' };
@@ -127,6 +145,7 @@ function lineRecordV2_(text){
   }
   return { text: '✓ 已記　' + rec.item + '　' + head +
                  '\n' + p.category + '・' + tail +
+                 (LINE_GUESS_NOTE_ ? '\n（' + LINE_GUESS_NOTE_ + '）' : '') +
                  '\n分錯了點下面換・打「取消」可刪掉', quick: quick };
 }
 
