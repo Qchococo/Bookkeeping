@@ -1145,7 +1145,10 @@ var CATWORD=[
   ["餐飲","早餐|午餐|晚餐|宵夜|餐|飯|麵|食|咖啡|cafe|starbucks|星巴克|路易莎|麥當勞|肯德基|摩斯|手搖|飲料|奶茶|茶|甜點|蛋糕|火鍋|燒肉|壽司|拉麵|便當|小吃|夜市|超商|7-?11|全家|便利|foodpanda|ubereats|外送"]
 ];
 function fallbackCat(){return cfg.categories.indexOf("其他")>=0?"其他":cfg.categories[cfg.categories.length-1];}
-function guessCategory(text){text=(""+text).toLowerCase();for(var i=0;i<CATWORD.length;i++){if(new RegExp(CATWORD[i][1],"i").test(text)){var c=CATWORD[i][0];if(cfg.categories.indexOf(c)>=0)return c;if(c==="醫療"&&cfg.categories.indexOf("生活")>=0)return "生活";return fallbackCat();}}return fallbackCat();}
+function guessCategory(text){text=(""+text).toLowerCase();
+  /* 直接打類別名稱（例：「250 交通」）→ 就用那個類別，優先於關鍵字 */
+  for(var k=0;k<cfg.categories.length;k++){var cn=cfg.categories[k];if(cn!=="其他"&&text.indexOf(cn.toLowerCase())>=0)return cn;}
+  for(var i=0;i<CATWORD.length;i++){if(new RegExp(CATWORD[i][1],"i").test(text)){var c=CATWORD[i][0];if(cfg.categories.indexOf(c)>=0)return c;if(c==="醫療"&&cfg.categories.indexOf("生活")>=0)return "生活";return fallbackCat();}}return fallbackCat();}
 function guessBook(text,method){text=(""+text).toLowerCase();if(/全聯|家樂福|超市|costco|好市多|日用|水電|房租|繳費|家庭|藥妝/.test(text))return "family";return "personal";}
 
 /* ---- 把任一來源的一列正規化成 ImportedTransaction ---- */

@@ -27,8 +27,14 @@ var CATWORD_ = [
 
 /* 帳本類別若沒有「醫療」，中了醫療關鍵字時改回「生活」（藥妝同類），
    其他一律照表；全沒中回「其他」。 */
+var CATEGORY_NAMES_ = ['餐飲', '交通', '購物', '娛樂', '住宿', '生活', '醫療', '美容', '交際', '善心'];
+
 function guessCategory_(text) {
   text = ('' + text).toLowerCase();
+  // 直接打類別名稱（例：「250 交通」）→ 就用那個類別，優先於關鍵字
+  for (var k = 0; k < CATEGORY_NAMES_.length; k++) {
+    if (text.indexOf(CATEGORY_NAMES_[k]) >= 0) return CATEGORY_NAMES_[k];
+  }
   for (var i = 0; i < CATWORD_.length; i++) {
     if (new RegExp(CATWORD_[i][1], 'i').test(text)) {
       var c = CATWORD_[i][0];
