@@ -1,24 +1,29 @@
-/***** LINE 記帳機器人「Q記帳士」— 分類函式替換版 *****
+/***** LINE 記帳機器人「Q記帳士」— 聰明分類 *****
  * bot 的程式在 Google Drive 的 Apps Script 專案「個人記帳本」裡（不在這個 repo）。
  *
- * 舊版三個毛病：
- *   1. 餐飲排第一個檢查，又用「食、飲、茶、冰」這種單字 → 很容易被餐飲搶走
- *   2. 認不出來就回「餐飲」→ 眼藥水、國民年金、髮基因、sabon 全變餐飲
- *   3. 不認得類別名稱本身 → 打「250 交通」會變餐飲
+ * 這份做了什麼：
+ *   1. 先查你的帳：記過的項目照你最後一次的類別
+ *   2. 沒記過才用關鍵字猜，餐飲放最後；猜不到歸「其他」，不再亂丟餐飲
+ *   3. 每筆記完，LINE 下方跳出類別按鈕：
+ *      - 猜不到（其他）→ 直接問你是哪類
+ *      - 有猜 → 猜錯就點一下換掉
+ *      點了就改好，下次同一個項目會直接記對
  *
- * 換法（約 1 分鐘）：
- *   1. 打開 script.google.com 的「個人記帳本」專案 →「程式碼.gs」
- *   2. 找到 function lineGuessCat_(text, cats){ ... } 整段（到它結尾的 } 為止），刪掉
- *      （新版多一個 lineHistoryCat_，一起貼就好）
- *   3. 把下面「從這裡開始複製」到「複製到這裡」整段貼在原位置，按儲存
- *   4. 把檔案最下面的 fixBotCategories1215 整段也貼到程式碼最後面，存檔
- *      → 上方函式下拉選 fixBotCategories1215 → 執行（改掉以前分錯的舊帳，跑一次就好）
+ * 安裝（約 2 分鐘）：
+ *   1. 打開 script.google.com 的「個人記帳本」專案
+ *   2. 左邊「檔案」旁的 ＋ →「指令碼」，取名「聰明分類」，把這整份貼進去，存檔
+ *   3. 回到「程式碼.gs」做兩個小改動，存檔：
+ *      a. 找到 function lineGuessCat_(text, cats){ ... } 整段刪掉（新版在「聰明分類」裡）
+ *      b. 在 doPost 裡找到這行：
+ *           if (body && body.events) return handleLine_(body);
+ *         把 handleLine_ 改成 handleLineV2_
+ *   4. 上方函式下拉選 fixBotCategories1215 →「執行」（改掉以前分錯的舊帳，跑一次就好）
  *   5. ⚠️ 一定要重新部署，不然 LINE 還是跑舊版：
  *      右上「部署」→「管理部署作業」→ 鉛筆 → 版本選「新版本」→「部署」
- *      （網址不會變，前端跟 LINE webhook 都不用改）
+ *      （網址不會變，App 跟 LINE webhook 都不用改）
  ********************************************/
 
-// ===== 從這裡開始複製 =====
+/* ---------- 分類：先查帳，再查關鍵字 ---------- */
 function lineGuessCat_(text, cats){
   // 0) 你以前記過一模一樣的項目 → 照你最後一次的類別（App 裡改過也算，會越用越準）
   var hist = lineHistoryCat_(text, cats);
@@ -63,10 +68,124 @@ function lineHistoryCat_(text, cats){
     return found;
   } catch (e) { return null; }
 }
-// ===== 複製到這裡 =====
 
-// ===== 一次性修正：以前分錯的 33 筆（也可以貼進同一個專案）=====
-// 貼上後，上方函式下拉選 fixBotCategories1215 → 按「執行」，跑一次就好。
+/* ---------- LINE：記帳後跳類別按鈕，點了就改 ---------- */
+// 取代原本的 handleLine_（doPost 改呼叫這個）；多處理「點按鈕」事件
+function handleLineV2_(body){
+  var events = body.events || [];
+  for (var i = 0; i < events.length; i++){
+    var ev = events[i];
+    var isText = ev.type === 'message' && ev.message && ev.message.type === 'text';
+    var isTap = ev.type === 'postback' && ev.postback;
+    if (!isText && !isTap) continue;
+    var uid = (ev.source && ev.source.userId) || '';
+    if (LINE_ALLOWED_USER && uid !== LINE_ALLOWED_USER){
+      lineReply_(ev.replyToken, '這個記帳本沒有開放給你喔。');
+      continue;
+    }
+    var res;
+    if (isTap) res = lineTap_(ev.postback.data);
+    else {
+      var text = ('' + ev.message.text).trim();
+      res = /^(取消|刪除|刪掉|undo)$/i.test(text) ? { text: lineUndo_() } : lineRecordV2_(text);
+    }
+    if (!LINE_ALLOWED_USER && uid) res.text += '\n（你的 userId：' + uid + ' — 想鎖定只有你能用，把它貼進程式的 LINE_ALLOWED_USER）';
+    lineReplyQR_(ev.replyToken, res.text, res.quick);
+  }
+  return out_({ ok: true });
+}
+
+// 跟原本的 lineRecord_ 一樣記帳，另外回傳類別按鈕
+function lineRecordV2_(text){
+  var cfg = getConfig_();
+  var now = new Date();
+  var p = lineParse_(text, cfg, now);
+  if (!p) return { text: '看不懂耶，試試「項目 金額」，例如：7-11 早餐 700' };
+  if (p.error) return { text: '找不到金額。把價格放最後，例如：7-11 早餐 700' };
+  var cur = cfg.base || 'TWD';
+  var rec = {
+    id: 'e' + Date.now() + Math.random().toString(36).slice(2,6),
+    date: p.date, item: p.item, amount: p.amount, currency: cur, base: p.amount, rateUsed: 1,
+    payer: p.payer, method: (LINE_DEFAULT_METHOD || (cfg.methods && cfg.methods[0]) || '其他'),
+    category: p.category, kind: p.kind,
+    note: 'LINE',
+    ts: Date.now(), receipts: '', trip: '', day: '',
+    bookType: p.bookType, sourceType: 'linebot', externalId: '', importedFromExternal: false, importedTransactionId: '',
+    splitWith: '', splitRatio: ''
+  };
+  ensure_().e.appendRow(rowOf_(rec));
+  PropertiesService.getScriptProperties().setProperty('lastBotEntry', rec.id);
+  var bookTxt = (p.bookType === 'family') ? '家庭' : '個人';
+  var head = lineSym_(cur) + Math.round(rec.amount);
+  var tail = bookTxt + '・' + p.payer + ' 付・' + lineMMDD_(p.date);
+  var cats = (cfg.categories && cfg.categories.length) ? cfg.categories : [p.category];
+  var quick = lineCatChips_(rec.id, cats, p.category);
+  if (p.category === '其他'){
+    return { text: '🤔 已記　' + rec.item + '　' + head +
+                   '\n不確定是哪一類，先放「其他」・' + tail +
+                   '\n👇 點下面選一個，我會記住', quick: quick };
+  }
+  return { text: '✓ 已記　' + rec.item + '　' + head +
+                 '\n' + p.category + '・' + tail +
+                 '\n分錯了點下面換・打「取消」可刪掉', quick: quick };
+}
+
+// 類別按鈕（LINE 最多 13 個）：目前以外的類別 + 刪掉這筆
+function lineCatChips_(id, cats, current){
+  var items = [];
+  for (var i = 0; i < cats.length && items.length < 12; i++){
+    if (cats[i] === current) continue;
+    items.push({ type: 'action', action: { type: 'postback', label: ('' + cats[i]).slice(0, 20),
+      data: 'cat|' + id + '|' + cats[i], displayText: '改成' + cats[i] } });
+  }
+  items.push({ type: 'action', action: { type: 'postback', label: '刪掉這筆',
+    data: 'del|' + id, displayText: '刪掉這筆' } });
+  return items;
+}
+
+// 處理按鈕
+function lineTap_(data){
+  var p = ('' + data).split('|');
+  if (p[0] === 'cat' && p[1] && p[2]) return { text: lineSetCat_(p[1], p[2]) };
+  if (p[0] === 'del' && p[1]){
+    var ok = deleteEntry(p[1]);
+    var props = PropertiesService.getScriptProperties();
+    if (props.getProperty('lastBotEntry') === p[1]) props.setProperty('lastBotEntry', '');
+    return { text: ok ? '已刪掉這筆 ✓' : '那筆找不到了（可能已被刪）' };
+  }
+  return { text: '看不懂這個按鈕' };
+}
+
+// 改某筆的類別；改完帳本就有紀錄，下次同名項目會照這個記
+function lineSetCat_(id, cat){
+  var cats = getConfig_().categories || [];
+  if (cats.indexOf(cat) < 0) return '沒有「' + cat + '」這個類別';
+  var e = ensure_().e, vals = e.getDataRange().getValues(), head = vals[0];
+  var ic = head.indexOf('id'), cc = head.indexOf('category'), nc = head.indexOf('item');
+  for (var i = 1; i < vals.length; i++){
+    if (vals[i][ic] === id){
+      e.getRange(i + 1, cc + 1).setValue(cat);
+      return '✓ 已改成「' + cat + '」\n下次「' + vals[i][nc] + '」會直接記成' + cat;
+    }
+  }
+  return '那筆找不到了（可能已被刪）';
+}
+
+// 回覆訊息（可帶按鈕）
+function lineReplyQR_(replyToken, text, quick){
+  if (!LINE_TOKEN || !replyToken) return;
+  var msg = { type: 'text', text: text };
+  if (quick && quick.length) msg.quickReply = { items: quick };
+  UrlFetchApp.fetch('https://api.line.me/v2/bot/message/reply', {
+    method: 'post', contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + LINE_TOKEN },
+    payload: JSON.stringify({ replyToken: replyToken, messages: [msg] }),
+    muteHttpExceptions: true
+  });
+}
+
+/* ---------- 一次性修正：以前分錯的 33 筆 ---------- */
+// 上方函式下拉選 fixBotCategories1215 → 按「執行」，跑一次就好（多跑也沒關係）。
 // 只改「現在還是舊的錯類別」的那筆；你後來手動改過的不會被蓋掉。
 function fixBotCategories1215(){
   var FIX = [ // [id, 原本錯的, 改成]
